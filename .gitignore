@@ -1,0 +1,19 @@
+# Compiled OpenVAF outputs
+*.osdi
+*.so
+*.dll
+
+# Ngspice / simulation outputs
+*.raw
+*.log
+*.out
+*.txt
+*.csv
+*.dat
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
