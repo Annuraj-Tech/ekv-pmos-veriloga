@@ -1,0 +1,369 @@
+//**********************************************************************
+//*   EKV (sEKV) Compact MOSFET Model — pMOS Variant (Verilog-A)       *
+//*   Based on Appendix A ("simple_model6") of:                        *
+//*     Alba Gallego Velazquez, "Verilog-A Based Implementation of a   *
+//*     MOSFET Model for Analog Integrated Circuit Design",            *
+//*     Universidad de Valladolid / Technical University of Crete,     *
+//*     July 2025. Tutor: Prof. Matthias Bucher.                       *
+//**********************************************************************
+
+`include "disciplines.vams"
+`include "constants.vams"
+
+//**********************************************************************
+// Constants
+`define P_CELSIUS0 273.15
+`define NOT_GIVEN  -1.0e21
+
+//**********************************************************************
+// Operating Point Parameter macro
+`define OPP(name, uni, descrip) (*units=uni, desc=descrip*) real name;
+
+module ekv_pmos(drain, gate, source, bulk);
+
+    // External terminals (pMOS: TYPE = -1.0)
+    inout drain, gate, source, bulk;
+    electrical drain, gate, source, bulk;
+
+    //******************************************************************
+    // Local variables
+    real VG, VS, VD, VGD, VGS, VBS;
+    real L_VTO_2, VTO_L, L_NO_2, N_L, L_IO_2, IO_L;
+    real delta_T, TCV_delta, VTO_T, Vgb_to, Vp, N;
+    real NEXO, NO;
+    real kT, Tnom, Temp, Ut, Vp_sb, Vx, tox;
+    real L_scaled, W_scaled;
+    real L_eff, W_eff;
+    real NUV;
+    real qs, z1, z2, ln_z1_, vv;
+    real qs_2, qs_22, IC_num, qs2, qs2_1, qs2_12;
+    real LAMBDA_c_2, LAMBDA_qs, LAMBDA_c1, LAMBDA_c1_4;
+    real LAMBDA_C;
+    real LAMBDA_qs_4, LAMBDA_qs_sqrt, IC_den, IC;
+    real CGOX, Cgd, Cgs, cgd, cgs;
+    real qogd, qogs;
+    real qs_3, qs2_3, qs_1, qs_12, qs2_3_2, L_qs;
+    real KP_T, T_Tnom, UO;
+    real Ut_2, Ispecsqr, W_L, Ispec, Ids;
+    real IC_sqrt_4, IC_sqrt_421, VDSSAT;
+    real LAMBDA_C_IC, LAMBDA_C_IC_2, sqrt_LAMBDA_IC, sqrt_LAMBDA_IC_1, LAMBDA_C2_IC;
+    real LAMBDA_C2_IC2, gms, Gms, Gms_Id, GmsUt_Id;
+    real LAMBDA_D, LAMBDA_D_IC, LAMBDA_D_IC_2, sqrt_LAMBDA_D_IC, sqrt_LAMBDA_D_IC_1;
+    real LAMBDA_D2_IC, LAMBDA_D2_IC2, gds, Gds, Gds_Id, GdsUt_Id;
+    real gm, Gm, Gm_Id, GmUt_Id;
+    real qs08, qS_num, qS_den, qS_2, qS, QS, qd12, qD_num, qD_den, qD_2, qD, QD;
+    real S_flicker, I_flicker_noise, V_flicker_noise;
+    real qs_thermal, GAMMA, I_thermal_noise, V_thermal_noise;
+
+    //******************************************************************
+    // Parameter definitions
+
+    // Basic model parameters
+    parameter real L     = 0.5E-6 from [0.0:inf];   // Channel length [m]
+    parameter real W     = 0.5E-6 from [0.0:inf];   // Channel width [m]
+    parameter real VTO   = 0.5    from [-inf:inf];  // Long-channel threshold voltage magnitude [V]
+    parameter real k     = 1.3807E-23;              // Boltzmann constant [J/K]
+    parameter real q     = 1.602E-19;               // Electron charge [C]
+    parameter real COX   = 10.0E-3 from [0.0:inf];  // Gate oxide capacitance per unit area [F/m^2]
+    parameter real KP    = 500.0E-6;                // Mobility * COX [A/V^2]
+    parameter real EOX   = 3.45E-11;                // Oxide permittivity [F/m]
+    parameter real SCALE = 1.0;                     // Geometry scale factor [-]
+    parameter real TYPE  = -1.0;                    // Device polarity: pMOS = -1.0
+
+    // Geometry / length-related parameters (pMOS)
+    parameter real LAMBDA_C0_P = 0.15;              // Minimal velocity saturation parameter [-]
+    parameter real LSAT_P      = 19.2E-9;           // Channel saturation length [m]
+    parameter real DL          = 0.0;               // Effective minus drawn gate length [m]
+    parameter real DW          = 0.0;               // Effective minus drawn gate width [m]
+    parameter real XL          = 0.0;               // Optical offset for gate length [m]
+    parameter real XW          = 0.0;               // Optical offset for gate width [m]
+
+    // P-type length-scaling parameters (extracted at T = 27 C / 300 K)
+    parameter real VTO_A_P = 0.06;                  // Threshold voltage scaling coeff a [V]
+    parameter real VTO_B_P = -0.405;                // Threshold voltage scaling exponent b [-]
+    parameter real VTO_C_P = 0.339;                 // Threshold voltage scaling offset c [V]
+    parameter real N_A_P   = 1.985;                 // Slope factor scaling coeff a [-]
+    parameter real N_B_P   = -2.9;                  // Slope factor scaling exponent b [-]
+    parameter real N_C_P   = 1.2382;                // Slope factor scaling offset c [-]
+    parameter real IO_A_P  = -0.31E-7;              // Specific current/sq scaling coeff a [A] (see README)
+    parameter real IO_B_P  = -1.8525;               // Specific current/sq scaling exponent b [-]
+    parameter real IO_C_P  = 2.24E-7;               // Specific current/sq scaling offset c [A]
+    parameter real L_VTO_P = 10.0E-6;               // Reference length for VTO scaling [m]
+    parameter real L_NO_P  = 4.15E-8;               // Reference length for N scaling [m]
+    parameter real L_IO_P  = 0.187E-6;              // Reference length for I0 scaling [m]
+
+    // Temperature-related parameters
+    parameter real TEMP    = 37.0;                  // Device temperature [C]
+    parameter real TNOM    = 25.0;                  // Nominal temperature [C]
+    parameter real TCV     = 1.0E-3;                // Threshold voltage temp coeff [V/K]
+    parameter real NO_TNOM = 1.0;                   // Long-channel slope factor fine tuning at TNOM [-]
+    parameter real NEX     = 0.12;                  // Slope factor temp exponent [-]
+    parameter real BEX     = -1.5;                  // KP temp exponent [-]
+
+    // Capacitance-related parameters
+    parameter real LOV = 10.0E-9;                   // Gate overlap length [m]
+
+    // Transconductance-related parameters
+    parameter real SIGMA_D = 0.6;                   // Body-effect / DIBL output conductance coeff [-]
+
+    // Noise-related parameters
+    parameter real AF = 1.0;                        // Flicker noise exponent [-]
+    parameter real KF = 1.0E-25;                    // Flicker noise coefficient [-]
+
+    //******************************************************************
+    // Operating point output parameters
+    `OPP(Id_op,              "A",      "Drain current magnitude")
+    `OPP(IC_op,              " ",      "Inversion coefficient")
+    `OPP(qs_op,              " ",      "Normalized source inversion charge")
+    `OPP(Cgs_op,             "F",      "Gate-source capacitance")
+    `OPP(Cgd_op,             "F",      "Gate-drain capacitance")
+    `OPP(cgs_op,             " ",      "Normalized gate-source capacitance")
+    `OPP(cgd_op,             " ",      "Normalized gate-drain capacitance")
+    `OPP(Gm_op,              "A/V",    "Gate transconductance")
+    `OPP(Gms_op,             "A/V",    "Source transconductance")
+    `OPP(Gds_op,             "A/V",    "Output conductance")
+    `OPP(gm_op,              " ",      "Normalized gate transconductance")
+    `OPP(gms_op,             " ",      "Normalized source transconductance")
+    `OPP(gds_op,             " ",      "Normalized output conductance")
+    `OPP(Gm_Id_op,           "1/V",    "Gate transconductance efficiency")
+    `OPP(Gms_Id_op,          "1/V",    "Source transconductance efficiency")
+    `OPP(Gds_Id_op,          "1/V",    "Output conductance efficiency")
+    `OPP(GmUt_Id_op,         " ",      "Normalized gate transconductance efficiency")
+    `OPP(GmsUt_Id_op,        " ",      "Normalized source transconductance efficiency")
+    `OPP(GdsUt_Id_op,        " ",      "Normalized output conductance efficiency")
+    `OPP(I_flicker_noise_op, "A^2/Hz", "Flicker noise current PSD coefficient (at 1 Hz)")
+    `OPP(V_flicker_noise_op, "V^2/Hz", "Input-referred flicker noise voltage PSD (at 1 Hz)")
+    `OPP(I_thermal_noise_op, "A^2/Hz", "Drain current thermal noise PSD")
+    `OPP(V_thermal_noise_op, "V^2/Hz", "Input-referred thermal noise voltage PSD")
+
+    //******************************************************************
+    analog begin
+        // Assumes operation in saturation across all inversion regions (sEKV)
+
+        //--------------------------------------------------------------
+        // Terminal voltages referenced to bulk (sign-inverted for pMOS via TYPE = -1.0)
+        VG = TYPE * V(gate, bulk);    // Effective gate-to-bulk voltage [V]
+        VD = TYPE * V(drain, bulk);   // Effective drain-to-bulk voltage [V]
+        VS = TYPE * V(source, bulk);  // Effective source-to-bulk voltage [V]
+
+        VBS = -VS;                    // Effective bulk-to-source voltage [V]
+        VGD = VG - VD;                // Effective gate-to-drain voltage [V]
+        VGS = VG - VS;                // Effective gate-to-source voltage [V]
+
+        //--------------------------------------------------------------
+        // pMOS length scaling
+        L_VTO_2  = pow((L / L_VTO_P), VTO_B_P);
+        VTO_L    = (VTO_A_P * L_VTO_2) + VTO_C_P;      // Threshold voltage magnitude [V]
+
+        L_NO_2   = pow((L / L_NO_P), N_B_P);
+        N_L      = (N_A_P * L_NO_2) + N_C_P;           // Slope factor [-]
+
+        L_IO_2   = pow((L / L_IO_P), IO_B_P);
+        IO_L     = (IO_A_P * L_IO_2) + IO_C_P;         // Specific current per square [A]
+
+        LAMBDA_C = (LSAT_P / L) + LAMBDA_C0_P;         // Velocity saturation parameter [-]
+
+        L_scaled = L * SCALE + XL;
+        W_scaled = W * SCALE + XW;
+
+        L_eff    = L + DL;                             // Effective channel length [m]
+        W_eff    = W + DW;                             // Effective channel width [m]
+
+        //--------------------------------------------------------------
+        // Temperature scaling
+        Tnom      = TNOM + `P_CELSIUS0;
+        Temp      = TEMP + `P_CELSIUS0;
+
+        kT        = k * Temp;
+        Ut        = kT / q;                            // Thermodynamic voltage [V]
+
+        delta_T   = Temp - Tnom;
+        TCV_delta = TCV * delta_T;
+        VTO_T     = VTO_L - TCV_delta;                 // Temp-dependent threshold voltage [V]
+
+        T_Tnom    = Temp / Tnom;
+        N         = N_L * pow(T_Tnom, NEX);            // Temp-dependent slope factor [-]
+
+        NEXO      = NEX;
+        NO        = NO_TNOM * pow(T_Tnom, NEXO);       // Long-channel slope factor fine tuning [-]
+
+        KP_T      = KP * pow(T_Tnom, BEX);
+        UO        = KP_T / COX;                        // Low-field mobility [m^2/(V*s)]
+
+        Vgb_to    = VG - VTO_T;
+        Vp        = Vgb_to / N;                        // Pinch-off voltage [V]
+
+        //--------------------------------------------------------------
+        // Normalized source inversion charge: (Vp - Vsb) / Ut = 2*qs + ln(qs)
+        Vp_sb = Vp - VS;
+        Vx    = Vp_sb / Ut;
+        tox   = EOX / COX;                             // Oxide thickness [m]
+
+        NUV   = NO;
+
+        // Analytical approximation of LambertW function
+        vv = Vx / NUV;
+        if (vv > -0.6) begin
+            z1     = 0.25 * (vv - 1.4 + sqrt(vv * (vv - 0.394036) + 9.662671));
+            ln_z1_ = ln(z1);
+            z2     = (vv - (2.0 * z1 + ln_z1_)) / (2.0 * z1 + 1.0);
+            qs     = z1 * (1.0 + z2 * (1.0 + 0.070 * z2)) * NUV;
+        end else begin
+            ln_z1_ = 0.5 * (vv - 0.201491 - sqrt(vv * (vv + 0.402982) + 2.446562));
+            z1     = exp(ln_z1_);
+            z2     = (vv - (2.0 * z1 + ln_z1_)) / (2.0 * z1 + 1.0);
+            qs     = z1 * (1.0 + z2 * (1.0 + 0.483 * z2)) * NUV;
+        end
+
+        //--------------------------------------------------------------
+        // Inversion coefficient (IC)
+        qs_2           = qs * qs;
+        qs_22          = qs_2 + qs;
+        IC_num         = qs_22 * 4.0;
+
+        qs2            = qs * 2.0;
+        qs2_1          = qs2 + 1.0;
+        qs2_12         = qs2_1 * qs2_1;
+        LAMBDA_c_2     = LAMBDA_C * LAMBDA_C;
+        LAMBDA_qs      = LAMBDA_c_2 * qs2_12;
+        LAMBDA_c1      = LAMBDA_C + 1.0;
+        LAMBDA_c1_4    = LAMBDA_c1 * 4.0;
+        LAMBDA_qs_4    = LAMBDA_qs + LAMBDA_c1_4;
+        LAMBDA_qs_sqrt = sqrt(LAMBDA_qs_4);
+        IC_den         = 2.0 + LAMBDA_C + LAMBDA_qs_sqrt;
+
+        IC             = IC_num / IC_den;              // Inversion coefficient [-]
+
+        //--------------------------------------------------------------
+        // Capacitances (intrinsic + overlap)
+        CGOX    = W * L * COX;                         // Total gate oxide capacitance [F]
+
+        Cgd     = COX * W * LOV;                       // Gate-drain overlap capacitance [F]
+        cgd     = Cgd / CGOX;                          // Normalized Cgd [-]
+
+        qs_3    = qs / 3.0;
+        qs2_3   = qs2 + 3.0;
+        qs_1    = qs + 1.0;
+        qs_12   = qs_1 * qs_1;
+        qs2_3_2 = qs2_3 / qs_12;
+        L_qs    = L * qs_3 * qs2_3_2;
+        Cgs     = COX * W * (L_qs + LOV);              // Gate-source capacitance [F]
+        cgs     = Cgs / CGOX;                          // Normalized Cgs [-]
+
+        qogd    = Cgd * VGD;                           // Gate-drain charge [C]
+        qogs    = Cgs * VGS;                           // Gate-source charge [C]
+
+        //--------------------------------------------------------------
+        // Drain current
+        Ut_2     = Ut * Ut;
+        Ispecsqr = 2.0 * N * UO * COX * Ut_2;          // Specific current per square [A]
+
+        W_L      = W / L;
+        Ispec    = Ispecsqr * W_L;                     // Specific current [A]
+        Ids      = Ispec * IC;                         // Drain current magnitude [A]
+
+        //--------------------------------------------------------------
+        // Intrinsic node charges (saturation approximation: qd << qs)
+        qs08   = 0.8 * qs;
+        qS_num = (1.0 + qs08) * qs_2;
+        qS_den = 2.0 * qs_12;
+        qS_2   = qs2 + (qS_num / qS_den);
+        qS     = (N / 3.0) * qS_2;                     // Normalized intrinsic source charge [-]
+        QS     = CGOX * Ut * qS;                       // Total source charge [C]
+
+        qd12   = 1.2 * qs;
+        qD_num = (1.0 + qd12) * qs_2;
+        qD_den = 2.0 * qs_12;
+        qD_2   = qs + (qD_num / qD_den);
+        qD     = (N / 3.0) * qD_2;                     // Normalized intrinsic drain charge [-]
+        QD     = CGOX * Ut * qD;                       // Total drain charge [C]
+
+        //--------------------------------------------------------------
+        // Velocity saturation voltage
+        IC_sqrt_4   = sqrt(IC + 0.25);
+        IC_sqrt_421 = (IC_sqrt_4 + 0.5) + 1.0;
+        VDSSAT      = 2.0 * Ut * IC_sqrt_421;          // [V]
+
+        //--------------------------------------------------------------
+        // Transconductances and efficiencies
+        LAMBDA_C_IC      = (LAMBDA_C * IC) + 1.0;
+        LAMBDA_C_IC_2    = LAMBDA_C_IC * LAMBDA_C_IC;
+        sqrt_LAMBDA_IC   = sqrt(LAMBDA_C_IC_2 + (4.0 * IC));
+        sqrt_LAMBDA_IC_1 = sqrt_LAMBDA_IC - 1.0;
+        LAMBDA_C2_IC     = LAMBDA_C_IC * LAMBDA_C;
+        LAMBDA_C2_IC2    = LAMBDA_C2_IC + 2.0;
+
+        gms      = sqrt_LAMBDA_IC_1 / LAMBDA_C2_IC2;   // Normalized source transconductance [-]
+        Gms      = gms * Ispec / Ut;                   // Source transconductance [A/V]
+        Gms_Id   = Gms / Ids;                          // Source transconductance efficiency [1/V]
+        GmsUt_Id = Gms_Id * Ut;                        // Normalized Gms/Id [-]
+
+        LAMBDA_D           = LAMBDA_C;
+        LAMBDA_D_IC        = (LAMBDA_D * IC) + 1.0;
+        LAMBDA_D_IC_2      = LAMBDA_D_IC * LAMBDA_D_IC;
+        sqrt_LAMBDA_D_IC   = sqrt(LAMBDA_D_IC_2 + (4.0 * IC));
+        sqrt_LAMBDA_D_IC_1 = sqrt_LAMBDA_D_IC - 1.0;
+        LAMBDA_D2_IC       = LAMBDA_D_IC * LAMBDA_D;
+        LAMBDA_D2_IC2      = LAMBDA_D2_IC + 2.0;
+
+        gds      = (SIGMA_D / N) * (sqrt_LAMBDA_D_IC_1 / LAMBDA_D2_IC2); // Normalized output cond. [-]
+        Gds      = gds * Ispec / Ut;                   // Output conductance [A/V]
+        Gds_Id   = Gds / Ids;                          // Output conductance efficiency [1/V]
+        GdsUt_Id = Gds_Id * Ut;                        // Normalized Gds/Id [-]
+
+        gm       = gms / N;                            // Normalized gate transconductance [-]
+        Gm       = Gms / N;                            // Gate transconductance [A/V]
+        Gm_Id    = Gms_Id / N;                         // Gate transconductance efficiency [1/V]
+        GmUt_Id  = GmsUt_Id / N;                       // Normalized Gm/Id [-]
+
+        //--------------------------------------------------------------
+        // Noise effects (analytical PSDs + standard Verilog-A noise sources)
+        // Flicker noise (note: thesis Appendix A uses CGOX; see README notes)
+        S_flicker       = (KF * Gm * Gm) / (W * L * CGOX);
+        I_flicker_noise = S_flicker;                   // 1 Hz flicker noise current PSD [A^2/Hz]
+        V_flicker_noise = I_flicker_noise / (Gm * Gm); // 1 Hz gate-referred flicker noise [V^2/Hz]
+
+        // Thermal noise (using floating-point division 3.0/4.0 and 2.0/3.0)
+        qs_thermal      = (qs + (3.0 / 4.0)) / (qs + 1.0);
+        GAMMA           = (2.0 / 3.0) * qs_thermal;    // Thermal noise excess factor [-]
+        I_thermal_noise = 4.0 * k * Temp * Gms * GAMMA;
+        V_thermal_noise = I_thermal_noise / (Gm * Gm);
+
+        //--------------------------------------------------------------
+        // Operating point assignments
+        begin : OPval
+            Id_op              = Ids;
+            IC_op              = IC;
+            qs_op              = qs;
+            Cgs_op             = Cgs;
+            Cgd_op             = Cgd;
+            cgs_op             = cgs;
+            cgd_op             = cgd;
+            Gm_op              = Gm;
+            Gms_op             = Gms;
+            Gds_op             = Gds;
+            gm_op              = gm;
+            gms_op             = gms;
+            gds_op             = gds;
+            Gm_Id_op           = Gm_Id;
+            Gms_Id_op          = Gms_Id;
+            Gds_Id_op          = Gds_Id;
+            GmUt_Id_op         = GmUt_Id;
+            GmsUt_Id_op        = GmsUt_Id;
+            GdsUt_Id_op        = GdsUt_Id;
+            I_flicker_noise_op = I_flicker_noise;
+            V_flicker_noise_op = V_flicker_noise;
+            I_thermal_noise_op = I_thermal_noise;
+            V_thermal_noise_op = V_thermal_noise;
+        end
+
+        //--------------------------------------------------------------
+        // Branch current contributions (sign-inverted for pMOS via TYPE = -1.0)
+        I(drain, source) <+ TYPE * Ids;
+        I(drain, source) <+ white_noise(I_thermal_noise, "thermal")
+                          + flicker_noise(S_flicker, AF, "flicker");
+        I(gate, drain)   <+ TYPE * ddt(qogd);
+        I(gate, source)  <+ TYPE * ddt(qogs);
+
+    end
+endmodule
